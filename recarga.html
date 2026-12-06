@@ -145,9 +145,17 @@
     </div>
   </main>
 
-  <script type="module" src="js/app.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+  <script src="js/app.js"></script>
   <script>
-    let user = null;
+    requireAuth();
+    renderBalanceBar();
+
+    const user = getCurrentUser();
+    document.getElementById('dep-email').value = user.email || '';
+    document.getElementById('dep-fecha').value = new Date().toISOString().slice(0,10);
 
     function showTab(tab) {
       document.getElementById('tab-cuenta').classList.toggle('hidden', tab !== 'cuenta');
@@ -165,7 +173,6 @@
 
     function handleDeposit(e) {
       e.preventDefault();
-      if (!user) return;
       const dep = {
         id: 'DEP-' + Date.now(),
         userId: user.id,
@@ -187,10 +194,8 @@
     }
 
     function renderMyDeposits() {
-      if (!user) return;
       const list = getDeposits().filter(d => d.userId === user.id).sort((a,b) => new Date(b.createdAt) - new Date(a.createdAt));
       const el = document.getElementById('my-deposits');
-      if (!el) return;
       if (list.length === 0) {
         el.innerHTML = '<p class="text-sm text-gray-400 text-center py-4">Aún no has reportado depósitos</p>';
         return;
@@ -210,15 +215,7 @@
         </div>
       `).join('');
     }
-
-    window.addEventListener('DOMContentLoaded', () => {
-      requireAuth();
-      renderBalanceBar();
-      user = getCurrentUser();
-      document.getElementById('dep-email').value = user.email || '';
-      document.getElementById('dep-fecha').value = new Date().toISOString().slice(0,10);
-      renderMyDeposits();
-    });
+    renderMyDeposits();
   </script>
 </body>
 </html>

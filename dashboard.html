@@ -47,13 +47,18 @@
     </div>
   </main>
 
-  <script type="module" src="js/app.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+  <script src="js/app.js"></script>
   <script>
-    let categories = {};
-    let catalog = null;
+    requireAuth();
+    renderBalanceBar();
+
+    const categories = getCategories();
+    const catalog = document.getElementById('catalog');
 
     function renderCatalog(filter = '') {
-      if (!catalog) return;
       catalog.innerHTML = '';
       const filterLower = filter.toLowerCase();
 
@@ -111,13 +116,7 @@
       renderCatalog(q);
     }
 
-    window.addEventListener('DOMContentLoaded', () => {
-      requireAuth();
-      renderBalanceBar();
-      categories = getCategories();
-      catalog = document.getElementById('catalog');
-      renderCatalog();
-    });
+    renderCatalog();
   </script>
 </body>
 </html>
