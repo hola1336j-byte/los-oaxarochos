@@ -1,26 +1,7 @@
 // ============================================
-// LOS OAXAROCHOS - App Logic (Firebase Realtime + Drive)
+// LOS OAXAROCHOS - App Logic (Firebase Compat + Drive)
+// Funciona en archivo local (file://) y en Vercel
 // ============================================
-
-import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
-import {
-  getAuth,
-  createUserWithEmailAndPassword,
-  signInWithEmailAndPassword,
-  signOut,
-  onAuthStateChanged
-} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
-import {
-  getFirestore,
-  collection,
-  doc,
-  setDoc,
-  getDoc,
-  updateDoc,
-  onSnapshot,
-  query,
-  where
-} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyAz6QcADg2d1_C9HNuDvSRVMloQPrLocro",
@@ -31,16 +12,17 @@ const firebaseConfig = {
   appId: "1:353213441656:web:c3fec9a66c1d055df96f8d"
 };
 
-const app = initializeApp(firebaseConfig);
-const auth = getAuth(app);
-const db = getFirestore(app);
+if (!firebase.apps.length) {
+  firebase.initializeApp(firebaseConfig);
+}
+const auth = firebase.auth();
+const db = firebase.firestore();
 
 const ADMIN_EMAIL = 'admin@oaxarochos.com';
 const STORAGE_KEYS = {
   currentUser: 'oaxarochos_currentUser'
 };
 
-// Caché local sincronizada en tiempo real con Firestore
 let cacheUsers = [];
 let cacheRequests = [];
 let cacheDeposits = [];
@@ -49,15 +31,14 @@ let cacheDeposits = [];
 function startRealtimeSync(fbUser) {
   const isAdmin = fbUser.email === ADMIN_EMAIL;
 
-  // 1. Usuarios
   if (isAdmin) {
-    onSnapshot(collection(db, 'users'), (snap) => {
+    db.collection('users').onSnapshot((snap) => {
       cacheUsers = snap.docs.map(d => ({ id: d.id, ...d.data() }));
       if (typeof renderDeposits === 'function') renderDeposits();
     });
   } else {
-    onSnapshot(doc(db, 'users', fbUser.uid), (snap) => {
-      if (snap.exists()) {
+    db.collection('users').doc(fbUser.uid).onSnapshot((snap) => {
+      if (snap.exists) {
         const fresh = { id: snap.id, ...snap.data() };
         cacheUsers = [fresh];
         const curr = getCurrentUser();
@@ -69,35 +50,31 @@ function startRealtimeSync(fbUser) {
     });
   }
 
-  // 2. Solicitudes (Trámites)
   const reqQuery = isAdmin
-    ? collection(db, 'requests')
-    : query(collection(db, 'requests'), where('userId', '==', fbUser.uid));
+    ? db.collection('requests')
+    : db.collection('requests').where('userId', '==', fbUser.uid);
 
-  onSnapshot(reqQuery, (snap) => {
+  reqQuery.onSnapshot((snap) => {
     cacheRequests = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-    if (typeof render === 'function') render(); // Refresca admin.html al instante
+    if (typeof render === 'function') render();
     if (window.location.pathname.includes('mis-tramites')) {
-      renderClientRequestsLive(); // Refresca mis-tramites.html al instante
+      renderClientRequestsLive();
     }
   });
 
-  // 3. Depósitos (Recargas)
   const depQuery = isAdmin
-    ? collection(db, 'deposits')
-    : query(collection(db, 'deposits'), where('userId', '==', fbUser.uid));
+    ? db.collection('deposits')
+    : db.collection('deposits').where('userId', '==', fbUser.uid);
 
-  onSnapshot(depQuery, (snap) => {
+  depQuery.onSnapshot((snap) => {
     cacheDeposits = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-    if (typeof renderDeposits === 'function') renderDeposits(); // Refresca admin.html
-    if (typeof renderMyDeposits === 'function') renderMyDeposits(); // Refresca recarga.html
+    if (typeof renderDeposits === 'function') renderDeposits();
+    if (typeof renderMyDeposits === 'function') renderMyDeposits();
   });
 }
 
-onAuthStateChanged(auth, (fbUser) => {
-  if (fbUser) {
-    startRealtimeSync(fbUser);
-  }
+auth.onAuthStateChanged((fbUser) => {
+  if (fbUser) startRealtimeSync(fbUser);
 });
 
 // ---------- Auth ----------
@@ -108,7 +85,7 @@ function getUsers() {
 function saveUsers(users) {
   cacheUsers = users;
   users.forEach(u => {
-    setDoc(doc(db, 'users', u.id), u, { merge: true }).catch(console.error);
+    db.collection('users').doc(u.id).set(u, { merge: true }).catch(console.error);
   });
 }
 
@@ -130,7 +107,7 @@ async function handleRegister(e) {
   const password = document.getElementById('reg-password').value;
 
   try {
-    const cred = await createUserWithEmailAndPassword(auth, email, password);
+    const cred = await auth.createUserWithEmailAndPassword(email, password);
     const uid = cred.user.uid;
     const role = email === ADMIN_EMAIL ? 'admin' : 'client';
     const newUser = {
@@ -142,7 +119,7 @@ async function handleRegister(e) {
       balance: 0,
       createdAt: new Date().toISOString()
     };
-    await setDoc(doc(db, 'users', uid), newUser);
+    await db.collection('users').doc(uid).set(newUser);
     setCurrentUser(newUser);
     showToast('¡Cuenta creada!', 'success');
     setTimeout(() => location.href = role === 'admin' ? 'admin.html' : 'dashboard.html', 800);
@@ -161,17 +138,17 @@ async function handleLogin(e) {
   const password = document.getElementById('login-password').value;
 
   try {
-    const cred = await signInWithEmailAndPassword(auth, email, password);
+    const cred = await auth.signInWithEmailAndPassword(email, password);
     const uid = cred.user.uid;
-    const snap = await getDoc(doc(db, 'users', uid));
+    const snap = await db.collection('users').doc(uid).get();
     const isAdmin = email === ADMIN_EMAIL;
 
     let userData;
-    if (snap.exists()) {
+    if (snap.exists) {
       userData = { id: uid, ...snap.data() };
       if (isAdmin && userData.role !== 'admin') {
         userData.role = 'admin';
-        await updateDoc(doc(db, 'users', uid), { role: 'admin' });
+        await db.collection('users').doc(uid).update({ role: 'admin' });
       }
     } else {
       userData = {
@@ -183,7 +160,7 @@ async function handleLogin(e) {
         balance: 0,
         createdAt: new Date().toISOString()
       };
-      await setDoc(doc(db, 'users', uid), userData);
+      await db.collection('users').doc(uid).set(userData);
     }
 
     setCurrentUser(userData);
@@ -195,7 +172,7 @@ async function handleLogin(e) {
 }
 
 async function logout() {
-  await signOut(auth).catch(() => {});
+  await auth.signOut().catch(() => {});
   setCurrentUser(null);
   location.href = 'index.html';
 }
@@ -223,7 +200,7 @@ function updateUserBalance(newBalance) {
   if (!user) return;
   user.balance = newBalance;
   setCurrentUser(user);
-  updateDoc(doc(db, 'users', user.id), { balance: newBalance }).catch(console.error);
+  db.collection('users').doc(user.id).update({ balance: newBalance }).catch(console.error);
 }
 
 function deductBalance(amount) {
@@ -240,12 +217,12 @@ function getDeposits() {
 
 function saveDeposit(dep) {
   cacheDeposits.push(dep);
-  setDoc(doc(db, 'deposits', dep.id), dep).catch(console.error);
+  db.collection('deposits').doc(dep.id).set(dep).catch(console.error);
 }
 
 function updateDeposit(updated) {
   cacheDeposits = cacheDeposits.map(d => d.id === updated.id ? updated : d);
-  setDoc(doc(db, 'deposits', updated.id), updated, { merge: true }).catch(console.error);
+  db.collection('deposits').doc(updated.id).set(updated, { merge: true }).catch(console.error);
 }
 
 // ---------- Requests ----------
@@ -255,15 +232,14 @@ function getRequests() {
 
 function saveRequest(request) {
   cacheRequests.push(request);
-  setDoc(doc(db, 'requests', request.id), request).catch(console.error);
+  db.collection('requests').doc(request.id).set(request).catch(console.error);
 }
 
 function updateRequest(updated) {
   cacheRequests = cacheRequests.map(r => r.id === updated.id ? updated : r);
-  setDoc(doc(db, 'requests', updated.id), updated, { merge: true }).catch(console.error);
+  db.collection('requests').doc(updated.id).set(updated, { merge: true }).catch(console.error);
 }
 
-// Refresco en tiempo real de la bandeja del cliente (mis-tramites.html)
 function renderClientRequestsLive() {
   const list = document.getElementById('requests-list');
   const empty = document.getElementById('empty-state');
@@ -761,31 +737,4 @@ function renderBalanceBar() {
   `;
 }
 
-// Exponer funciones al scope global window (necesario al usar type="module")
-window.getUsers = getUsers;
-window.saveUsers = saveUsers;
-window.getCurrentUser = getCurrentUser;
-window.setCurrentUser = setCurrentUser;
-window.handleRegister = handleRegister;
-window.handleLogin = handleLogin;
-window.logout = logout;
-window.requireAuth = requireAuth;
-window.requireAdmin = requireAdmin;
-window.getUserBalance = getUserBalance;
-window.updateUserBalance = updateUserBalance;
-window.deductBalance = deductBalance;
-window.getDeposits = getDeposits;
-window.saveDeposit = saveDeposit;
-window.updateDeposit = updateDeposit;
-window.getRequests = getRequests;
-window.saveRequest = saveRequest;
-window.updateRequest = updateRequest;
-window.getServices = getServices;
-window.getCategories = getCategories;
-window.switchTab = switchTab;
-window.togglePassword = togglePassword;
-window.formatDate = formatDate;
-window.showToast = showToast;
-window.renderBalanceBar = renderBalanceBar;
-
-console.log('Los Oaxarochos App loaded - Firebase Realtime + Drive');
+console.log('Los Oaxarochos App loaded - Firebase Compat + Drive');
