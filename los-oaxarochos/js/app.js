@@ -1,84 +1,201 @@
 // ============================================
-// LOS OAXAROCHOS - App Logic
-// Catálogo filtrado + Sistema de saldo
+// LOS OAXAROCHOS - App Logic (Firebase Realtime + Drive)
 // ============================================
 
-const STORAGE_KEYS = {
-  users: 'oaxarochos_users',
-  currentUser: 'oaxarochos_currentUser',
-  requests: 'oaxarochos_requests',
-  deposits: 'oaxarochos_deposits'
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+import {
+  getAuth,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signOut,
+  onAuthStateChanged
+} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+import {
+  getFirestore,
+  collection,
+  doc,
+  setDoc,
+  getDoc,
+  updateDoc,
+  onSnapshot,
+  query,
+  where
+} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyAz6QcADg2d1_C9HNuDvSRVMloQPrLocro",
+  authDomain: "los-oaxarochos.firebaseapp.com",
+  projectId: "los-oaxarochos",
+  storageBucket: "los-oaxarochos.firebasestorage.app",
+  messagingSenderId: "353213441656",
+  appId: "1:353213441656:web:c3fec9a66c1d055df96f8d"
 };
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+
+const ADMIN_EMAIL = 'admin@oaxarochos.com';
+const STORAGE_KEYS = {
+  currentUser: 'oaxarochos_currentUser'
+};
+
+// Caché local sincronizada en tiempo real con Firestore
+let cacheUsers = [];
+let cacheRequests = [];
+let cacheDeposits = [];
+
+// ---------- Sincronización en Tiempo Real ----------
+function startRealtimeSync(fbUser) {
+  const isAdmin = fbUser.email === ADMIN_EMAIL;
+
+  // 1. Usuarios
+  if (isAdmin) {
+    onSnapshot(collection(db, 'users'), (snap) => {
+      cacheUsers = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      if (typeof renderDeposits === 'function') renderDeposits();
+    });
+  } else {
+    onSnapshot(doc(db, 'users', fbUser.uid), (snap) => {
+      if (snap.exists()) {
+        const fresh = { id: snap.id, ...snap.data() };
+        cacheUsers = [fresh];
+        const curr = getCurrentUser();
+        if (curr) {
+          setCurrentUser({ ...curr, balance: fresh.balance || 0, role: fresh.role || 'client' });
+          renderBalanceBar();
+        }
+      }
+    });
+  }
+
+  // 2. Solicitudes (Trámites)
+  const reqQuery = isAdmin
+    ? collection(db, 'requests')
+    : query(collection(db, 'requests'), where('userId', '==', fbUser.uid));
+
+  onSnapshot(reqQuery, (snap) => {
+    cacheRequests = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    if (typeof render === 'function') render(); // Refresca admin.html al instante
+    if (window.location.pathname.includes('mis-tramites')) {
+      renderClientRequestsLive(); // Refresca mis-tramites.html al instante
+    }
+  });
+
+  // 3. Depósitos (Recargas)
+  const depQuery = isAdmin
+    ? collection(db, 'deposits')
+    : query(collection(db, 'deposits'), where('userId', '==', fbUser.uid));
+
+  onSnapshot(depQuery, (snap) => {
+    cacheDeposits = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    if (typeof renderDeposits === 'function') renderDeposits(); // Refresca admin.html
+    if (typeof renderMyDeposits === 'function') renderMyDeposits(); // Refresca recarga.html
+  });
+}
+
+onAuthStateChanged(auth, (fbUser) => {
+  if (fbUser) {
+    startRealtimeSync(fbUser);
+  }
+});
 
 // ---------- Auth ----------
 function getUsers() {
-  return JSON.parse(localStorage.getItem(STORAGE_KEYS.users) || '[]');
+  return cacheUsers;
 }
+
 function saveUsers(users) {
-  localStorage.setItem(STORAGE_KEYS.users, JSON.stringify(users));
+  cacheUsers = users;
+  users.forEach(u => {
+    setDoc(doc(db, 'users', u.id), u, { merge: true }).catch(console.error);
+  });
 }
+
 function getCurrentUser() {
   const data = localStorage.getItem(STORAGE_KEYS.currentUser);
   return data ? JSON.parse(data) : null;
 }
+
 function setCurrentUser(user) {
   if (user) localStorage.setItem(STORAGE_KEYS.currentUser, JSON.stringify(user));
   else localStorage.removeItem(STORAGE_KEYS.currentUser);
 }
 
-function handleRegister(e) {
+async function handleRegister(e) {
   e.preventDefault();
   const name = document.getElementById('reg-name').value.trim();
   const email = document.getElementById('reg-email').value.trim().toLowerCase();
   const phone = document.getElementById('reg-phone').value.trim();
   const password = document.getElementById('reg-password').value;
-  const users = getUsers();
-  if (users.find(u => u.email === email)) {
-    showToast('Este correo ya está registrado', 'error');
-    return;
+
+  try {
+    const cred = await createUserWithEmailAndPassword(auth, email, password);
+    const uid = cred.user.uid;
+    const role = email === ADMIN_EMAIL ? 'admin' : 'client';
+    const newUser = {
+      id: uid,
+      name,
+      email,
+      phone,
+      role,
+      balance: 0,
+      createdAt: new Date().toISOString()
+    };
+    await setDoc(doc(db, 'users', uid), newUser);
+    setCurrentUser(newUser);
+    showToast('¡Cuenta creada!', 'success');
+    setTimeout(() => location.href = role === 'admin' ? 'admin.html' : 'dashboard.html', 800);
+  } catch (err) {
+    if (err.code === 'auth/email-already-in-use') {
+      showToast('Este correo ya está registrado', 'error');
+    } else {
+      showToast('Error al registrar: ' + err.message, 'error');
+    }
   }
-  const newUser = {
-    id: 'USR-' + Date.now(),
-    name, email, phone, password,
-    role: 'client',
-    balance: 0,
-    createdAt: new Date().toISOString()
-  };
-  users.push(newUser);
-  saveUsers(users);
-  setCurrentUser({ id: newUser.id, name, email, phone, role: 'client', balance: 0 });
-  showToast('¡Cuenta creada!', 'success');
-  setTimeout(() => location.href = 'dashboard.html', 800);
 }
 
-function handleLogin(e) {
+async function handleLogin(e) {
   e.preventDefault();
   const email = document.getElementById('login-email').value.trim().toLowerCase();
   const password = document.getElementById('login-password').value;
 
-  if (email === 'admin@oaxarochos.com' && password === 'admin123') {
-    setCurrentUser({ id: 'ADMIN-001', name: 'Administrador', email, role: 'admin', balance: 0 });
-    showToast('Bienvenido, Admin', 'success');
-    setTimeout(() => location.href = 'admin.html', 700);
-    return;
-  }
+  try {
+    const cred = await signInWithEmailAndPassword(auth, email, password);
+    const uid = cred.user.uid;
+    const snap = await getDoc(doc(db, 'users', uid));
+    const isAdmin = email === ADMIN_EMAIL;
 
-  const users = getUsers();
-  const user = users.find(u => u.email === email && u.password === password);
-  if (!user) {
+    let userData;
+    if (snap.exists()) {
+      userData = { id: uid, ...snap.data() };
+      if (isAdmin && userData.role !== 'admin') {
+        userData.role = 'admin';
+        await updateDoc(doc(db, 'users', uid), { role: 'admin' });
+      }
+    } else {
+      userData = {
+        id: uid,
+        name: isAdmin ? 'Administrador' : email.split('@')[0],
+        email,
+        phone: '',
+        role: isAdmin ? 'admin' : 'client',
+        balance: 0,
+        createdAt: new Date().toISOString()
+      };
+      await setDoc(doc(db, 'users', uid), userData);
+    }
+
+    setCurrentUser(userData);
+    showToast(userData.role === 'admin' ? 'Bienvenido, Admin' : '¡Bienvenido!', 'success');
+    setTimeout(() => location.href = userData.role === 'admin' ? 'admin.html' : 'dashboard.html', 700);
+  } catch (err) {
     showToast('Correo o contraseña incorrectos', 'error');
-    return;
   }
-  // sync balance from storage
-  setCurrentUser({
-    id: user.id, name: user.name, email: user.email, phone: user.phone,
-    role: user.role || 'client', balance: user.balance || 0
-  });
-  showToast('¡Bienvenido!', 'success');
-  setTimeout(() => location.href = 'dashboard.html', 700);
 }
 
-function logout() {
+async function logout() {
+  await signOut(auth).catch(() => {});
   setCurrentUser(null);
   location.href = 'index.html';
 }
@@ -87,6 +204,7 @@ function requireAuth() {
   const user = getCurrentUser();
   if (!user || user.role === 'admin') location.href = 'index.html';
 }
+
 function requireAdmin() {
   const user = getCurrentUser();
   if (!user || user.role !== 'admin') location.href = 'index.html';
@@ -96,22 +214,16 @@ function requireAdmin() {
 function getUserBalance() {
   const user = getCurrentUser();
   if (!user) return 0;
-  const users = getUsers();
-  const u = users.find(x => x.id === user.id);
+  const u = cacheUsers.find(x => x.id === user.id);
   return u ? (u.balance || 0) : (user.balance || 0);
 }
 
 function updateUserBalance(newBalance) {
   const user = getCurrentUser();
   if (!user) return;
-  const users = getUsers();
-  const idx = users.findIndex(x => x.id === user.id);
-  if (idx >= 0) {
-    users[idx].balance = newBalance;
-    saveUsers(users);
-  }
   user.balance = newBalance;
   setCurrentUser(user);
+  updateDoc(doc(db, 'users', user.id), { balance: newBalance }).catch(console.error);
 }
 
 function deductBalance(amount) {
@@ -123,38 +235,87 @@ function deductBalance(amount) {
 
 // ---------- Deposits / Reports ----------
 function getDeposits() {
-  return JSON.parse(localStorage.getItem(STORAGE_KEYS.deposits) || '[]');
+  return cacheDeposits;
 }
+
 function saveDeposit(dep) {
-  const list = getDeposits();
-  list.push(dep);
-  localStorage.setItem(STORAGE_KEYS.deposits, JSON.stringify(list));
+  cacheDeposits.push(dep);
+  setDoc(doc(db, 'deposits', dep.id), dep).catch(console.error);
 }
+
 function updateDeposit(updated) {
-  let list = getDeposits();
-  list = list.map(d => d.id === updated.id ? updated : d);
-  localStorage.setItem(STORAGE_KEYS.deposits, JSON.stringify(list));
+  cacheDeposits = cacheDeposits.map(d => d.id === updated.id ? updated : d);
+  setDoc(doc(db, 'deposits', updated.id), updated, { merge: true }).catch(console.error);
 }
 
 // ---------- Requests ----------
 function getRequests() {
-  return JSON.parse(localStorage.getItem(STORAGE_KEYS.requests) || '[]');
-}
-function saveRequest(request) {
-  const requests = getRequests();
-  requests.push(request);
-  localStorage.setItem(STORAGE_KEYS.requests, JSON.stringify(requests));
-}
-function updateRequest(updated) {
-  let requests = getRequests();
-  requests = requests.map(r => r.id === updated.id ? updated : r);
-  localStorage.setItem(STORAGE_KEYS.requests, JSON.stringify(requests));
+  return cacheRequests;
 }
 
-// ---------- CATÁLOGO FILTRADO (solo los que pidió el usuario) ----------
+function saveRequest(request) {
+  cacheRequests.push(request);
+  setDoc(doc(db, 'requests', request.id), request).catch(console.error);
+}
+
+function updateRequest(updated) {
+  cacheRequests = cacheRequests.map(r => r.id === updated.id ? updated : r);
+  setDoc(doc(db, 'requests', updated.id), updated, { merge: true }).catch(console.error);
+}
+
+// Refresco en tiempo real de la bandeja del cliente (mis-tramites.html)
+function renderClientRequestsLive() {
+  const list = document.getElementById('requests-list');
+  const empty = document.getElementById('empty-state');
+  const user = getCurrentUser();
+  if (!list || !user) return;
+
+  const allRequests = getRequests()
+    .filter(r => r.userId === user.id)
+    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+
+  list.innerHTML = '';
+  if (allRequests.length === 0) {
+    if (empty) empty.classList.remove('hidden');
+    return;
+  }
+  if (empty) empty.classList.add('hidden');
+
+  allRequests.forEach(req => {
+    const statusMap = {
+      pendiente: { bg: 'bg-yellow-100 text-yellow-700', label: 'Pendiente' },
+      en_proceso: { bg: 'bg-blue-100 text-blue-700', label: 'En Proceso' },
+      completado: { bg: 'bg-green-100 text-green-700', label: 'Completado' },
+      rechazado: { bg: 'bg-red-100 text-red-700', label: 'Rechazado' }
+    };
+    const st = statusMap[req.status] || statusMap.pendiente;
+    const driveUrl = req.completedFile ? req.completedFile.replace('/view?usp=sharing', '/preview') : '';
+
+    const card = document.createElement('div');
+    card.className = 'p-4 bg-white rounded-2xl border border-orange-100 hover:shadow-md transition-all cursor-pointer';
+    card.onclick = () => { if (typeof openDetail === 'function') openDetail(req); };
+    card.innerHTML = `
+      <div class="flex items-center justify-between gap-3">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 mb-1">
+            <span class="text-xs font-mono text-gray-400">${req.id}</span>
+            <span class="text-xs font-bold px-2 py-0.5 rounded-full ${st.bg}">${st.label}</span>
+          </div>
+          <h3 class="font-bold text-gray-800 truncate">${req.serviceName}</h3>
+          <p class="text-xs text-gray-400 mt-0.5">${formatDate(req.createdAt)} · $${req.price || 0} MXN</p>
+        </div>
+        ${req.status === 'completado' && driveUrl ? `
+          <a href="${driveUrl}" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-lg bg-green-500 text-white text-xs font-bold" onclick="event.stopPropagation()">Ver / Descargar</a>
+        ` : '<span class="text-gray-300">→</span>'}
+      </div>
+    `;
+    list.appendChild(card);
+  });
+}
+
+// ---------- CATÁLOGO FILTRADO ----------
 function getServices() {
   return [
-    // ===== ACTAS =====
     {
       id: 'acta-nacimiento',
       category: 'ACTAS OFICIAL',
@@ -166,9 +327,7 @@ function getServices() {
       official: true,
       icon: '👶',
       warning: null,
-      extraFields: [
-        { id: 'curp', label: 'CURP', required: true, placeholder: 'CURP' }
-      ]
+      extraFields: [{ id: 'curp', label: 'CURP', required: true, placeholder: 'CURP' }]
     },
     {
       id: 'actas-defuncion',
@@ -181,12 +340,8 @@ function getServices() {
       official: true,
       icon: '📄',
       warning: 'AVISO!!!! (SI ORDENA FUERA DEL HORARIO, EL DOCUMENTO SE ENTREGARA CUANDO EL SERVICIO ESTE ACTIVO, Y NO CUENTAN ESAS HORAS DE PROCESO)',
-      extraFields: [
-        { id: 'curp', label: 'CURP', required: true, placeholder: 'CLAVE UNICA DE REGISTRO DE POBLACION' }
-      ]
+      extraFields: [{ id: 'curp', label: 'CURP', required: true, placeholder: 'CLAVE UNICA DE REGISTRO DE POBLACION' }]
     },
-
-    // ===== DOCUMENTOS PERSONALES =====
     {
       id: 'recibo-cfe',
       category: 'DOCUMENTOS PERSONALES',
@@ -204,8 +359,6 @@ function getServices() {
         { id: 'montoAnterior', label: 'Monto de saldo a pagar anterior', required: true, placeholder: 'MONTO DE SALDO A PAGAR ANTERIOR' }
       ]
     },
-
-    // ===== IMSS =====
     {
       id: 'asignacion-nss',
       category: 'IMSS',
@@ -217,9 +370,7 @@ function getServices() {
       official: true,
       icon: '🏥',
       warning: null,
-      extraFields: [
-        { id: 'curp', label: 'CURP', required: true, placeholder: 'CLAVE UNICA DE REGISTRO DE POBLACION' }
-      ]
+      extraFields: [{ id: 'curp', label: 'CURP', required: true, placeholder: 'CLAVE UNICA DE REGISTRO DE POBLACION' }]
     },
     {
       id: 'semanas-cotizadas',
@@ -232,9 +383,7 @@ function getServices() {
       official: true,
       icon: '📊',
       warning: 'AVISO!!!! (SI ORDENA FUERA DEL HORARIO, EL DOCUMENTO SE ENTREGARA CUANDO EL SERVICIO ESTE ACTIVO, Y NO CUENTAN ESAS HORAS DE PROCESO)',
-      extraFields: [
-        { id: 'curp', label: 'CURP', required: true, placeholder: 'CURP' }
-      ]
+      extraFields: [{ id: 'curp', label: 'CURP', required: true, placeholder: 'CURP' }]
     },
     {
       id: 'vigencia-imss',
@@ -252,8 +401,6 @@ function getServices() {
         { id: 'nss', label: 'NSS', required: true, placeholder: 'NSS' }
       ]
     },
-
-    // ===== INFONAVIT =====
     {
       id: 'reseteo-infonavit-password',
       category: 'INFONAVIT',
@@ -281,9 +428,7 @@ function getServices() {
       official: true,
       icon: '📌',
       warning: null,
-      extraFields: [
-        { id: 'numeroCuenta', label: 'Número de cuenta o Seguro Social', required: true, placeholder: 'NUMERO DE CUENTA O NUMERO DE SEGURO SOCIAL' }
-      ]
+      extraFields: [{ id: 'numeroCuenta', label: 'Número de cuenta o Seguro Social', required: true, placeholder: 'NUMERO DE CUENTA O NUMERO DE SEGURO SOCIAL' }]
     },
     {
       id: 'estado-cuenta-mensual-infonavit',
@@ -296,12 +441,8 @@ function getServices() {
       official: true,
       icon: '📅',
       warning: null,
-      extraFields: [
-        { id: 'numeroCuenta', label: 'Número de cuenta o Seguro Social', required: true, placeholder: 'NUMERO DE CUENTA O NUMERO DE SEGURO SOCIAL' }
-      ]
+      extraFields: [{ id: 'numeroCuenta', label: 'Número de cuenta o Seguro Social', required: true, placeholder: 'NUMERO DE CUENTA O NUMERO DE SEGURO SOCIAL' }]
     },
-
-    // ===== TRAMITES RFC =====
     {
       id: 'rfc-idcif-2qr',
       category: 'TRAMITES RFC',
@@ -329,9 +470,7 @@ function getServices() {
       official: true,
       icon: '✅',
       warning: null,
-      extraFields: [
-        { id: 'curpOrRfc', label: 'CURP o RFC', required: true, placeholder: 'CLAVE UNICA DE REGISTRO DE POBLACION O RFC CON HOMOCLAVE' }
-      ]
+      extraFields: [{ id: 'curpOrRfc', label: 'CURP o RFC', required: true, placeholder: 'CLAVE UNICA DE REGISTRO DE POBLACION O RFC CON HOMOCLAVE' }]
     },
     {
       id: 'csf-genericas-clon',
@@ -344,9 +483,7 @@ function getServices() {
       official: true,
       icon: '🧾',
       warning: 'SI SE ORDENA FUERA DEL HORARIO DE SERVICIO ESE TIEMPO DE PROCESO NO CUENTA',
-      extraFields: [
-        { id: 'curp', label: 'CURP', required: true, placeholder: 'CURP' }
-      ]
+      extraFields: [{ id: 'curp', label: 'CURP', required: true, placeholder: 'CURP' }]
     },
     {
       id: 'rfc-idcif-persona-moral',
@@ -364,8 +501,6 @@ function getServices() {
         { id: 'idcif', label: 'IDCIF', required: true, placeholder: 'IDCIF' }
       ]
     },
-
-    // ===== VEHICULARES (todos los permisos) =====
     {
       id: 'permiso-jalisco',
       category: 'VEHICULARES',
@@ -626,4 +761,31 @@ function renderBalanceBar() {
   `;
 }
 
-console.log('Los Oaxarochos App loaded - Catálogo filtrado + Saldo');
+// Exponer funciones al scope global window (necesario al usar type="module")
+window.getUsers = getUsers;
+window.saveUsers = saveUsers;
+window.getCurrentUser = getCurrentUser;
+window.setCurrentUser = setCurrentUser;
+window.handleRegister = handleRegister;
+window.handleLogin = handleLogin;
+window.logout = logout;
+window.requireAuth = requireAuth;
+window.requireAdmin = requireAdmin;
+window.getUserBalance = getUserBalance;
+window.updateUserBalance = updateUserBalance;
+window.deductBalance = deductBalance;
+window.getDeposits = getDeposits;
+window.saveDeposit = saveDeposit;
+window.updateDeposit = updateDeposit;
+window.getRequests = getRequests;
+window.saveRequest = saveRequest;
+window.updateRequest = updateRequest;
+window.getServices = getServices;
+window.getCategories = getCategories;
+window.switchTab = switchTab;
+window.togglePassword = togglePassword;
+window.formatDate = formatDate;
+window.showToast = showToast;
+window.renderBalanceBar = renderBalanceBar;
+
+console.log('Los Oaxarochos App loaded - Firebase Realtime + Drive');
